@@ -1,0 +1,67 @@
+# Configuración local en Windows (Docker Desktop, contenedores Linux).
+# No publica puertos: la API solo se alcanza por Cloudflare Tunnel.
+#   docker compose -f docker-compose.local.yml --env-file .env.prod up -d --build
+services:
+  db:
+    image: postgres:16-alpine
+    container_name: foraneo-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: cartwise
+      POSTGRES_USER: cartwise
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Falta POSTGRES_PASSWORD en .env.prod}
+    volumes:
+      - foraneo_postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U cartwise -d cartwise"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  api:
+    build: .
+    container_name: foraneo-api
+    restart: unless-stopped
+    env_file: .env.prod
+    environment:
+      DJANGO_DEBUG: "0"
+      POSTGRES_HOST: db
+      POSTGRES_PORT: "5432"
+      POSTGRES_DB: cartwise
+      POSTGRES_USER: cartwise
+      CARGAR_DATOS_DEMO: "0"
+      IMPORTAR_RECETAS: "0"
+      WEB_CONCURRENCY: "2"
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import socket;s=socket.create_connection(('127.0.0.1',8000),2);s.close()\""]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  tunel:
+    image: cloudflare/cloudflared:latest
+    container_name: foraneo-tunel
+    restart: unless-stopped
+    command: tunnel --no-autoupdate --url http://api:8000
+    depends_on:
+      api:
+        condition: service_healthy
+
+  respaldo:
+    image: postgres:16-alpine
+    container_name: foraneo-respaldo
+    restart: unless-stopped
+    environment:
+      PGPASSWORD: ${POSTGRES_PASSWORD:?Falta POSTGRES_PASSWORD en .env.prod}
+    volumes:
+      - ./respaldos:/respaldos
+    entrypoint: ["sh", "-c", "while true; do pg_dump -h db -U cartwise cartwise | gzip > /respaldos/cartwise-$$(date +%a).sql.gz; sleep 86400; done"]
+    depends_on:
+      db:
+        condition: service_healthy
+
+volumes:
+  foraneo_postgres_data:
